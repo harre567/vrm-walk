@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>VRM Walk – Static Deploy</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body { margin:0; height:100%; background:#202025; }
+    #myCanvas { display:block; width:100vw; height:100vh; }
+  </style>
+
+  <!-- すべてHTTPSのCDNに統一 -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+      "pixiv/three-vrm": "https://unpkg.com/@pixiv/three-vrm@3.3.6/lib/three-vrm.module.min.js"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
+    import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
+    import { VRMLoaderPlugin } from "pixiv/three-vrm";
+
+    // --- Mixamo FBX -> VRM クリップ化 ---
+    async function loadMixamoAnimation(url, vrm){
+      if (!vrm?.scene) return null;
+      const loader = new FBXLoader();
+      return new Promise((resolve)=>{
+        loader.load(url,(fbx)=>{
+          const srcClip = fbx.animations?.[0];
+          if(!srcClip){ resolve(null); return; }
+          try { vrm.humanoid?.resetNormalizedPose?.(); } catch {}
+          let retargeted;
+          try {
+            retargeted = SkeletonUtils.retargetClip(vrm.scene, fbx, srcClip, {
+              useTargetMatrix: true, preserveIK: false
+            });
+          } catch(e){ console.error(e); resolve(null); return; }
+          retargeted.name = srcClip.name || "mixamo";
+          retargeted.tracks = retargeted.tracks.filter(t => t?.times?.length);
+          resolve(retargeted);
+        }, undefined, (err)=>{ console.error(err); resolve(null); });
+      });
+    }
+
+    // --- 基本セットアップ ---
+    const canvas = document.querySelector('#myCanvas');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+    renderer.setPixelRatio(devicePixelRatio);
+    renderer.setSize(innerWidth, innerHeight);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x202025);
+
+    const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 100);
+    camera.position.set(0, 1.6, 6);
+    camera.lookAt(0, 1.2, 0);
+
+    scene.add(new THREE.GridHelper(20,20));
+    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.0);
+    dir.position.set(3,5,2);
+    scene.add(dir);
+
+    // フォールバックの回転キューブ（読み込み失敗でも真っ白にしない）
+    const cube = new THREE.Mesh(
+      new THREE.BoxGeometry(1,1,1),
+      new THREE.MeshStandardMaterial({ metalness:0.2, roughness:0.7 })
+    );
+    cube.position.set(-2,0.5,0);
+    scene.add(cube);
+
+    addEventListener('resize', ()=>{
+      camera.aspect = innerWidth/innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    });
+
+    const clock = new THREE.Clock();
+    let vrm = null, mixer = null, walking = false;
+
+    function tick(){
+      const dt = clock.getDelta();
+      cube.rotation.y += dt*0.8;
+      vrm?.update(dt);
+      mixer?.update(dt);
+      if (vrm && walking){
+        vrm.scene.position.z += 1.0 * dt;
+        if (vrm.scene.position.z > 10) vrm.scene.position.z = -10;
+      }
+      renderer.render(scene, camera);
+      requestAnimationFrame(tick);
+    }
+    tick();
+
+    // --- VRM 読み込み（相対パスのままでOK。同一オリジンに置く） ---
+    const gltfLoader = new GLTFLoader();
+    gltfLoader.register((parser)=> new VRMLoaderPlugin(parser));
+    function loadVRM(url){
+      return new Promise((resolve)=>{
+        gltfLoader.load(url,
+          (gltf)=> resolve(gltf.userData.vrm),
+          (e)=> console.log('Loading VRM...', Math.round(e.loaded/(e.total||1)*100), '%'),
+          (err)=> { console.error('VRM load failed:', err); resolve(null); }
+        );
+      });
+    }
+
+    (async ()=>{
+      // GitHub Pagesでも動くように相対パスのまま配置
+      vrm = await loadVRM('./asset/vrm/test.vrm');
+      if (!vrm){ console.warn('VRM not loaded.'); return; }
+      scene.add(vrm.scene);
+      mixer = new THREE.AnimationMixer(vrm.scene);
+
+      const clip = await loadMixamoAnimation('./asset/animation/walk.fbx', vrm);
+      if (!clip){ console.warn('walk clip not loaded.'); return; }
+
+      const action = mixer.clipAction(clip);
+      action.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.2).play();
+      walking = true;
+    })();
+  </script>
+</head>
+<body>
+  <canvas id="myCanvas"></canvas>
+</body>
+</html>
